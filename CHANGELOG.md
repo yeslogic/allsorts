@@ -6,6 +6,10 @@ format is based on [Keep a Changelog], and this project aims to follow
 
 ## [Unreleased]
 
+### Changed
+
+- Replace `lazy_static` with `LazyLock`.
+
 ## [0.17.0] - 2026-05-07
 
 ### Added
