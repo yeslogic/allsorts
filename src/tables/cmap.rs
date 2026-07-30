@@ -1287,13 +1287,10 @@ mod tests {
                 }
 
                 let mappings = cmap_subtable.mappings().unwrap();
-                // This would be a good place for non-ASCII idents when we're on 1.53 or newer
-                // let 世 = cmap_subtable.map_glyph(12).unwrap().unwrap(); // 世 U+4E16
-                // let 丈 = cmap_subtable.map_glyph(6).unwrap().unwrap(); // 丈 U+4E08
-                let a = cmap_subtable.map_glyph(13).unwrap().unwrap(); // 丕 U+4E15
-                let b = cmap_subtable.map_glyph(44).unwrap().unwrap(); // 乾 U+4E7E
-                assert_eq!(mappings[&a], 13);
-                assert_eq!(mappings[&b], 44);
+                let 丕 = cmap_subtable.map_glyph(13).unwrap().unwrap(); // 丕 U+4E15
+                let 乾 = cmap_subtable.map_glyph(44).unwrap().unwrap(); // 乾 U+4E7E
+                assert_eq!(mappings[&丕], 13);
+                assert_eq!(mappings[&乾], 44);
             },
         );
     }
