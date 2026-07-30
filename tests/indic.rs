@@ -1053,7 +1053,7 @@ mod harfbuzz {
 // causes integer overflows during the parsing process. These tests
 // have been explicitly marked with `#[ignore]`. The tests that run fine
 // should also be considered suspect
-#[cfg(notest)] // Bogus flag to skip test compilation
+#[cfg(any())]
 mod directwrite {
     use super::*;
 
