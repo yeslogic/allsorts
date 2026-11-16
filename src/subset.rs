@@ -1599,7 +1599,7 @@ mod tests {
         assert_eq!(max_power_of_2(8), 3);
         assert_eq!(max_power_of_2(16), 4);
         assert_eq!(max_power_of_2(49), 5);
-        assert_eq!(max_power_of_2(std::u16::MAX), 15);
+        assert_eq!(max_power_of_2(u16::MAX), 15);
     }
 
     #[test]

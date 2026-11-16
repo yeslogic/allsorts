@@ -601,7 +601,7 @@ mod tests {
         assert_eq!(ctxt.bytes(), &[1, 2, 3]);
 
         // Check out of range value
-        match U24Be::write(&mut ctxt, std::u32::MAX) {
+        match U24Be::write(&mut ctxt, u32::MAX) {
             Err(WriteError::BadValue) => {}
             _ => panic!("Expected WriteError::BadValue"),
         }
