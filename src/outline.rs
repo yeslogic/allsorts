@@ -290,16 +290,19 @@ impl OutlineSink for BoundingBoxSink {
         // then that is the bounding box of the curve. Otherwise we need to find the
         // extrema of the curve.
         if !RectF::from_points(p0.min(p2), p0.max(p2)).contains_point(p1) {
-            // Calculate where derivative is zero
+            // Calculate where derivative is zero, independently per axis: a
+            // curve can bulge in x while being linear in y, and vice versa.
+            let numerator = p0 - p1;
             let denominator = p0 - (p1 * 2.0) + p2;
-            if denominator.x() != 0.0 && denominator.y() != 0.0 {
-                let t = ((p0 - p1) / denominator).clamp(Vector2F::splat(0.0), Vector2F::splat(1.0));
+            let t = Vector2F::new(
+                quadratic_extremum_t(numerator.x(), denominator.x()),
+                quadratic_extremum_t(numerator.y(), denominator.y()),
+            );
 
-                // Feed that back into the bezier formula to get the point on the curve
-                let s = Vector2F::splat(1.0) - t;
-                let q = s * s * p0 + (s * 2.0) * t * p1 + t * t * p2;
-                self.bbox.extend_by_point(q);
-            }
+            // Feed that back into the bezier formula to get the point on the curve
+            let s = Vector2F::splat(1.0) - t;
+            let q = s * s * p0 + (s * 2.0) * t * p1 + t * t * p2;
+            self.bbox.extend_by_point(q);
         }
 
         self.bbox.extend_by_point(to);
@@ -379,6 +382,19 @@ impl BezierCoefficients {
 
 // Finding extremities: root finding
 // https://pomax.github.io/bezierinfo/#extremities
+/// Parameter at which one axis of a quadratic curve reaches its extremum.
+///
+/// A zero denominator means that axis is linear in `t`, so its extremum is at
+/// an endpoint; returning 0 picks the start point, which the bounding box
+/// already contains.
+fn quadratic_extremum_t(numerator: f32, denominator: f32) -> f32 {
+    if denominator == 0.0 {
+        0.0
+    } else {
+        (numerator / denominator).clamp(0.0, 1.0)
+    }
+}
+
 fn bezier_roots(
     p1: Vector2F,
     p2: Vector2F,
@@ -519,5 +535,21 @@ mod tests {
         assert_close!(bbox.origin_y(), 39.995697);
         assert_close!(bbox.width(), 103.56383 - 82.148931);
         assert_close!(bbox.height(), 87.063829 - 39.995697);
+    }
+
+    // A curve that bulges in x while being linear in y: the x extremum must
+    // still be found. TrueType glyphs hit this often, and missing it reports a
+    // bounding box narrower than the glyph's own glyf header gives.
+    #[test]
+    fn quadratic_bbox_one_axis_linear() {
+        let mut sink = BoundingBoxSink::new();
+        sink.move_to(vec2f(0.0, 0.0));
+        sink.quadratic_curve_to(vec2f(100.0, 50.0), vec2f(0.0, 100.0));
+        let bbox = sink.bbox.rect.unwrap();
+
+        assert_close!(bbox.origin_x(), 0.0);
+        assert_close!(bbox.max_x(), 50.0);
+        assert_close!(bbox.origin_y(), 0.0);
+        assert_close!(bbox.max_y(), 100.0);
     }
 }
