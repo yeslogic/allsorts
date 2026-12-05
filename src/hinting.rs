@@ -4,5 +4,7 @@
 
 pub mod f26dot6;
 pub mod graphics_state;
+pub mod interpreter;
 
 pub use f26dot6::{F26Dot6, F2Dot14};
+pub use interpreter::{HintError, Interpreter, Point, Zone};
