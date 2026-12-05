@@ -6,7 +6,6 @@
 //!
 //! — <https://docs.microsoft.com/en-us/typography/opentype/spec/gpos>
 
-use itertools::Itertools;
 use tinyvec::tiny_vec;
 use unicode_general_category::GeneralCategory;
 
@@ -183,7 +182,13 @@ pub fn apply_features(
         kern::apply(&kern, script_tag, infos)?;
     }
 
-    for lookup_index in lookup_indices.iter().copied().dedup() {
+    // The indices are sorted, so duplicates are adjacent.
+    let mut previous = None;
+    for lookup_index in lookup_indices.iter().copied() {
+        if previous == Some(lookup_index) {
+            continue;
+        }
+        previous = Some(lookup_index);
         gpos_apply_lookup(
             gpos_cache,
             gpos_table,

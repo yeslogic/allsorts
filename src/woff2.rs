@@ -9,8 +9,6 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
-use itertools::Either;
-
 use self::lut::{XYTriplet, COORD_LUT, KNOWN_TABLE_TAGS};
 use crate::binary::read::{
     ReadArray, ReadArrayCow, ReadBinary, ReadBinaryDep, ReadBuf, ReadCtxt, ReadFrom, ReadScope,
@@ -811,6 +809,27 @@ impl<'a> BitSlice<'a> {
 
     pub fn len(&self) -> usize {
         self.data.len() * 8
+    }
+}
+
+/// One of two iterators with the same item type.
+enum Either<L, R> {
+    Left(L),
+    Right(R),
+}
+
+impl<L, R, T> Iterator for Either<L, R>
+where
+    L: Iterator<Item = T>,
+    R: Iterator<Item = T>,
+{
+    type Item = T;
+
+    fn next(&mut self) -> Option<T> {
+        match self {
+            Either::Left(l) => l.next(),
+            Either::Right(r) => r.next(),
+        }
     }
 }
 
