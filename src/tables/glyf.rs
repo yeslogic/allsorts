@@ -14,7 +14,6 @@ mod variation;
 use std::mem;
 use std::sync::Arc;
 
-use itertools::Itertools;
 use log::warn;
 use pathfinder_geometry::transform2d::Matrix2x2F;
 use pathfinder_geometry::vector::Vector2F;
@@ -307,7 +306,7 @@ impl ReadBinaryDep for GlyfTable<'_> {
         let glyph_records = loca
             .offsets
             .iter()
-            .tuple_windows()
+            .zip(loca.offsets.iter().skip(1))
             .map(|(start, end)| match end.checked_sub(start) {
                 Some(0) => Ok(GlyfRecord::empty()),
                 Some(length) => {
