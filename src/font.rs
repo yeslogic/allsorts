@@ -243,6 +243,11 @@ impl<T: FontTableProvider> Font<T> {
 
         match charmap_info(&cmap_table)? {
             Some((cmap_subtable_encoding, cmap_subtable_offset)) => {
+                // A corrupt font can point past the end of the table.
+                let cmap_subtable_offset = usize::safe_from(cmap_subtable_offset);
+                if cmap_subtable_offset > cmap_table.len() {
+                    return Err(ParseError::BadOffset);
+                }
                 let head_table =
                     ReadScope::new(&provider.read_table_data(tag::HEAD)?).read::<HeadTable>()?;
                 let maxp_table =
@@ -277,7 +282,7 @@ impl<T: FontTableProvider> Font<T> {
                     hhea_table,
                     vmtx_table: LazyLoad::NotLoaded,
                     vhea_table: LazyLoad::NotLoaded,
-                    cmap_subtable_offset: usize::safe_from(cmap_subtable_offset),
+                    cmap_subtable_offset,
                     cmap_subtable_encoding,
                     gdef_cache: LazyLoad::NotLoaded,
                     morx_cache: LazyLoad::NotLoaded,
