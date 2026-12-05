@@ -515,7 +515,9 @@ fn generate_postscript_name(
 
     if postscript_name.len() > 63 {
         // Too long, construct "last resort" name
-        let crc = crc32fast::hash(postscript_name.as_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(postscript_name.as_bytes());
+        let crc = crc.sum();
         let hash = format!("-{:X}...", crc);
         // Ensure prefix is short enough when prepended to hash. Truncate is safe as
         // prefix is ASCII only.

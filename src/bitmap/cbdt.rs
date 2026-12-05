@@ -4,8 +4,6 @@
 
 use std::fmt;
 
-use bitreader::{BitReader, BitReaderError};
-
 use super::BitDepth;
 use crate::binary::read::{
     ReadArray, ReadBinary, ReadBinaryDep, ReadCtxt, ReadFixedSizeDep, ReadFrom, ReadScope,
@@ -625,7 +623,10 @@ impl<'a> CBLCTable<'a> {
                     best = Some((difference, bitmap_size, index))
                 }
                 Some((current_best_difference, _, _))
-                    if super::bigger_or_closer_to_zero(difference, current_best_difference) =>
+                    if super::bigger_or_closer_to_zero(
+                        i32::from(difference),
+                        i32::from(current_best_difference),
+                    ) =>
                 {
                     best = Some((difference, bitmap_size, index))
                 }
@@ -1086,7 +1087,6 @@ impl<'a> TryFrom<(&BitmapInfo, GlyphBitmapData<'a>, u16)> for BitmapGlyph {
                     small_metrics.height,
                     data,
                 )
-                .map_err(parse_error_from_bitreader_error)
                 .and_then(|data| bgra_to_rgba(info.bit_depth, data))?;
                 BitmapGlyph {
                     bitmap: Bitmap::Embedded(EmbeddedBitmap {
@@ -1111,7 +1111,6 @@ impl<'a> TryFrom<(&BitmapInfo, GlyphBitmapData<'a>, u16)> for BitmapGlyph {
                     big_metrics.height,
                     data,
                 )
-                .map_err(parse_error_from_bitreader_error)
                 .and_then(|data| bgra_to_rgba(info.bit_depth, data))?;
                 BitmapGlyph {
                     bitmap: Bitmap::Embedded(EmbeddedBitmap {
@@ -1154,7 +1153,6 @@ impl<'a> TryFrom<(&BitmapInfo, GlyphBitmapData<'a>, u16)> for BitmapGlyph {
                     big_metrics.height,
                     data,
                 )
-                .map_err(parse_error_from_bitreader_error)
                 .and_then(|data| bgra_to_rgba(info.bit_depth, data))?;
                 BitmapGlyph {
                     bitmap: Bitmap::Embedded(EmbeddedBitmap {
@@ -1458,7 +1456,7 @@ fn unpack_bit_aligned_data(
     width: u8,
     height: u8,
     data: &[u8],
-) -> Result<Vec<u8>, BitReaderError> {
+) -> Result<Vec<u8>, ParseError> {
     let bits_per_row = bit_depth as usize * usize::from(width);
     let whole_bytes_per_row = bits_per_row >> 3;
     let remaining_bits = (bits_per_row & 7) as u8;
@@ -1483,14 +1481,37 @@ fn unpack_bit_aligned_data(
     Ok(image_data)
 }
 
-fn parse_error_from_bitreader_error(err: BitReaderError) -> ParseError {
-    match err {
-        BitReaderError::NotEnoughData { .. } => ParseError::BadEof,
-        BitReaderError::TooManyBitsForType { .. } => {
-            // This should only happen as a result of programmer error as we only call bitreader
-            // with values <= 8.
-            unreachable!("{}", err)
+/// Reads bits from a byte slice, most significant bit first.
+struct BitReader<'a> {
+    data: &'a [u8],
+    position: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        BitReader { data, position: 0 }
+    }
+
+    /// Reads up to 8 bits, or returns `BadEof` if the data is too short.
+    fn read_u8(&mut self, count: u8) -> Result<u8, ParseError> {
+        debug_assert!(count <= 8);
+        if count == 0 {
+            return Ok(0);
         }
+        let end = self.position + usize::from(count);
+        if end > self.data.len() * 8 {
+            return Err(ParseError::BadEof);
+        }
+
+        // The bits span at most two bytes.
+        let index = self.position / 8;
+        let first = u16::from(self.data[index]);
+        let second = self.data.get(index + 1).copied().map_or(0, u16::from);
+        let window = (first << 8) | second;
+        let shift = 16 - self.position % 8 - usize::from(count);
+        let value = (window >> shift) & ((1 << count) - 1);
+        self.position = end;
+        Ok(value as u8)
     }
 }
 
@@ -1625,6 +1646,23 @@ mod tests {
         let expected = &[0xD3, 0x80, 0xA9, 0xC0];
         let actual = unpack_bit_aligned_data(BitDepth::Two, 5, 2, data).unwrap();
         assert_eq!(&actual, expected);
+    }
+
+    #[test]
+    fn test_unpack_bit_aligned_data_crosses_bytes() {
+        // Two rows of 11 pixels. The second row starts inside a byte.
+        let data = &[0xB3, 0xB9, 0x54];
+        let expected = &[0xB3, 0xA0, 0xCA, 0xA0];
+        let actual = unpack_bit_aligned_data(BitDepth::One, 11, 2, data).unwrap();
+        assert_eq!(&actual, expected);
+    }
+
+    #[test]
+    fn test_unpack_bit_aligned_data_too_short() {
+        // Two rows need 20 bits, but the data has 16.
+        let data = &[0xD3, 0xAA];
+        let actual = unpack_bit_aligned_data(BitDepth::Two, 5, 2, data);
+        assert_eq!(actual, Err(ParseError::BadEof));
     }
 
     #[test]
