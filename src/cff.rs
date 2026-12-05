@@ -13,7 +13,6 @@ use std::iter;
 use std::marker::PhantomData;
 use std::sync::LazyLock;
 
-use byteorder::{BigEndian, ByteOrder};
 use itertools::Itertools;
 use num_traits as num;
 use tinyvec::{array_vec, tiny_vec, TinyVec};
@@ -28,7 +27,7 @@ use crate::error::{ParseError, WriteError};
 use crate::tables::variable_fonts::{ItemVariationStore, OwnedTuple};
 use crate::variations::VariationError;
 use crate::GlyphId;
-use crate::TryNumFrom;
+use crate::{SafeFrom, TryNumFrom};
 use cff2::BlendOperand;
 use charstring::ArgumentsStack;
 pub use subset::SubsetCFF;
@@ -2105,10 +2104,10 @@ impl Font<'_> {
 fn lookup_offset_index(off_size: u8, offset_array: &[u8], index: usize) -> usize {
     let buf = &offset_array[index * usize::from(off_size)..];
     match off_size {
-        1 => buf[0] as usize,
-        2 => BigEndian::read_u16(buf) as usize,
-        3 => BigEndian::read_u24(buf) as usize,
-        4 => BigEndian::read_u32(buf) as usize,
+        1 => usize::from(buf[0]),
+        2 => usize::from(u16::from_be_bytes([buf[0], buf[1]])),
+        3 => usize::safe_from(u32::from_be_bytes([0, buf[0], buf[1], buf[2]])),
+        4 => usize::safe_from(u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]])),
         _ => panic!("unexpected off_size"),
     }
 }
