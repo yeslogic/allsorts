@@ -25,6 +25,11 @@ jobs:
         with:
           toolchain: ${{ matrix.rust }}
           components: rustfmt
+      # Resolve with stable cargo, as cargo 1.83.0 ignores rust-version.
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable generate-lockfile
+        env:
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
       - run: cargo test # check default features
       - run: cargo test --features specimen # check with font-specimen
       - run: cargo check --no-default-features --features flate2_zlib # Check without default features.
