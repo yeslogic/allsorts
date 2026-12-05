@@ -135,6 +135,7 @@ pub mod font_data;
 #[cfg(feature = "specimen")]
 pub mod font_specimen;
 pub mod gdef;
+pub mod geom;
 pub mod get_name;
 pub mod glyph_info;
 pub mod glyph_position;
