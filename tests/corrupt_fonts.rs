@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use allsorts::binary::read::ReadScope;
 use allsorts::error::ParseError;
 use allsorts::font_data::FontData;
+use allsorts::subset::{subset, CmapTarget, SubsetProfile};
 use allsorts::tables::FontTableProvider;
 use allsorts::{tag, Font};
 
@@ -49,8 +50,16 @@ fn test_font() -> Tables {
 }
 
 #[test]
-fn an_unchanged_font_is_read() {
-    let font = Font::new(test_font()).expect("read the font");
+fn an_unchanged_font_is_read_and_subset() {
+    let font = test_font();
+    assert!(subset(
+        &font,
+        &[0, 1, 2],
+        &SubsetProfile::Minimal,
+        CmapTarget::Unrestricted
+    )
+    .is_ok());
+    let font = Font::new(font).expect("read the font");
     assert!(!font.cmap_subtable_data().is_empty());
 }
 
@@ -74,4 +83,21 @@ fn a_cmap_record_that_points_past_the_table_is_an_error() {
             font.cmap_subtable_data().len()
         ),
     }
+}
+
+#[test]
+fn a_font_without_horizontal_metrics_cannot_be_subset() {
+    let mut font = test_font();
+    let hhea = font.0.get_mut(&tag::HHEA).expect("an hhea table");
+    // numberOfHMetrics is the last field of hhea. A value of 0 leaves no record to repeat.
+    let end = hhea.len();
+    hhea[end - 2..].copy_from_slice(&0u16.to_be_bytes());
+
+    let result = subset(
+        &font,
+        &[0, 1, 2],
+        &SubsetProfile::Minimal,
+        CmapTarget::Unrestricted,
+    );
+    assert!(result.is_err());
 }
