@@ -7,14 +7,13 @@ use std::fmt;
 use std::fmt::Write;
 use std::str::FromStr;
 
-use pathfinder_geometry::rect::RectI;
-use pathfinder_geometry::vector::vec2i;
 use rustc_hash::FxHashSet;
 
 use crate::binary::read::{ReadArrayCow, ReadScope};
 use crate::cff::cff2::CFF2;
 use crate::cff::CFFError;
 use crate::error::{ParseError, ReadWriteError, WriteError};
+use crate::geom::{vec2i, RectI};
 use crate::post::PostTable;
 use crate::subset::{FontBuilder, TableFilter};
 use crate::tables::glyf::{BoundingBox, GlyfRecord, GlyfTable, Glyph};
