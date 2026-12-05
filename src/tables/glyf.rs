@@ -149,9 +149,50 @@ pub struct LocaGlyf {
     /// Data from `loca` table.
     loca: owned::LocaTable,
     /// Raw `glyf` table data.
-    glyf: Box<[u8]>,
+    glyf: GlyfBytes,
     /// Cache of parsed glyphs indexed by glyph ID.
     cache: FxHashMap<u16, Arc<Glyph>>,
+}
+
+/// The bytes of the `glyf` table.
+enum GlyfBytes {
+    /// A copy of the table.
+    Owned(Box<[u8]>),
+    /// A range of a font buffer that the caller owns.
+    Shared {
+        owner: Arc<dyn AsRef<[u8]> + Send + Sync>,
+        offset: usize,
+        len: usize,
+    },
+}
+
+impl GlyfBytes {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            GlyfBytes::Owned(bytes) => bytes,
+            GlyfBytes::Shared { owner, offset, len } => {
+                // `load_shared` checked the range. `get` keeps this from panicking anyway.
+                let buffer = (**owner).as_ref();
+                offset
+                    .checked_add(*len)
+                    .and_then(|end| buffer.get(*offset..end))
+                    .unwrap_or_default()
+            }
+        }
+    }
+}
+
+/// Returns the offset and length of `table` in `buffer`, or `None` if it is not part of it.
+///
+/// A copy, or a slice of another buffer, is not found.
+fn range_in_buffer(table: &[u8], buffer: &[u8]) -> Option<(usize, usize)> {
+    // An empty slice has no address of its own to compare.
+    if table.is_empty() {
+        return None;
+    }
+    let offset = (table.as_ptr() as usize).checked_sub(buffer.as_ptr() as usize)?;
+    let end = offset.checked_add(table.len())?;
+    (end <= buffer.len()).then_some((offset, table.len()))
 }
 
 /// A record from the `glyf` table that maybe parsed
@@ -1052,26 +1093,70 @@ impl LocaGlyf {
         LocaGlyf {
             loaded: false,
             loca: owned::LocaTable::new(),
-            glyf: Box::default(),
+            glyf: GlyfBytes::Owned(Box::default()),
             cache: FxHashMap::default(),
         }
     }
 
     /// Load tables from the supplied FontTableProvider
     pub fn load<F: FontTableProvider>(provider: &F) -> Result<Self, ParseError> {
-        let head = ReadScope::new(&provider.read_table_data(tag::HEAD)?).read::<HeadTable>()?;
-        let maxp = ReadScope::new(&provider.read_table_data(tag::MAXP)?).read::<MaxpTable>()?;
-        let loca_data = provider.read_table_data(tag::LOCA)?;
-        let loca = ReadScope::new(&loca_data)
-            .read_dep::<LocaTable<'_>>((maxp.num_glyphs, head.index_to_loc_format))?;
-        let loca = owned::LocaTable::from(&loca);
+        let loca = Self::read_loca(provider)?;
         let glyf = read_and_box_table(provider, tag::GLYF)?;
+        Ok(LocaGlyf {
+            loaded: true,
+            loca,
+            glyf: GlyfBytes::Owned(glyf),
+            cache: FxHashMap::default(),
+        })
+    }
+
+    /// Like [load][Self::load], but keeps the `glyf` table in `owner` instead of copying it.
+    ///
+    /// `owner` is the buffer that `provider` reads from. It must return the same bytes on every
+    /// call. The table is shared if the provider returns a slice of `owner`, for example for a
+    /// TrueType file. Otherwise it is copied, as for a WOFF font.
+    ///
+    /// ```no_run
+    /// use std::sync::Arc;
+    ///
+    /// use allsorts::binary::read::ReadScope;
+    /// use allsorts::font_data::FontData;
+    /// use allsorts::tables::glyf::LocaGlyf;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let buffer = Arc::new(std::fs::read("font.ttf")?);
+    /// let font_file = ReadScope::new(&buffer).read::<FontData<'_>>()?;
+    /// let provider = font_file.table_provider(0)?;
+    /// let mut glyf = LocaGlyf::load_shared(&provider, buffer.clone())?;
+    /// let glyph = glyf.glyph(1)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn load_shared<F: FontTableProvider>(
+        provider: &F,
+        owner: Arc<dyn AsRef<[u8]> + Send + Sync>,
+    ) -> Result<Self, ParseError> {
+        let loca = Self::read_loca(provider)?;
+        let glyf_data = provider.read_table_data(tag::GLYF)?;
+        let glyf = match range_in_buffer(&glyf_data, (*owner).as_ref()) {
+            Some((offset, len)) => GlyfBytes::Shared { owner, offset, len },
+            None => GlyfBytes::Owned(Box::from(glyf_data.into_owned())),
+        };
         Ok(LocaGlyf {
             loaded: true,
             loca,
             glyf,
             cache: FxHashMap::default(),
         })
+    }
+
+    fn read_loca<F: FontTableProvider>(provider: &F) -> Result<owned::LocaTable, ParseError> {
+        let head = ReadScope::new(&provider.read_table_data(tag::HEAD)?).read::<HeadTable>()?;
+        let maxp = ReadScope::new(&provider.read_table_data(tag::MAXP)?).read::<MaxpTable>()?;
+        let loca_data = provider.read_table_data(tag::LOCA)?;
+        let loca = ReadScope::new(&loca_data)
+            .read_dep::<LocaTable<'_>>((maxp.num_glyphs, head.index_to_loc_format))?;
+        Ok(owned::LocaTable::from(&loca))
     }
 
     /// Construct a loaded LocaGlyf structure from the supplied `loca` and `glyf` tables.
@@ -1083,7 +1168,7 @@ impl LocaGlyf {
         LocaGlyf {
             loaded: true,
             loca,
-            glyf,
+            glyf: GlyfBytes::Owned(glyf),
             cache: FxHashMap::default(),
         }
     }
@@ -1098,6 +1183,7 @@ impl LocaGlyf {
         if let Some(glyph) = self.cache.get(&index) {
             return Ok(Arc::clone(glyph));
         }
+        let glyf = self.glyf.as_bytes();
 
         // Get the start and end offsets for the glyph
         let start = self
@@ -1123,10 +1209,10 @@ impl LocaGlyf {
             .copied()
             .ok_or(ParseError::BadOffset)
             .map(usize::safe_from)?
-            .min(self.glyf.len());
+            .min(glyf.len());
 
         // Fetch the slice for the glyph
-        let glyph_data = self.glyf.get(start..end).ok_or(ParseError::BadOffset)?;
+        let glyph_data = glyf.get(start..end).ok_or(ParseError::BadOffset)?;
 
         // If the slice is empty, then this is a valid, but empty glyph
         let glyph = if glyph_data.is_empty() {
@@ -1419,9 +1505,13 @@ impl From<CompositeGlyphScale> for Matrix2x2F {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use super::*;
     use crate::binary::write::WriteBuffer;
     use crate::error::ReadWriteError;
+    use crate::font_data::FontData;
+    use crate::tests::read_fixture;
 
     pub(super) fn simple_glyph_fixture() -> SimpleGlyph {
         SimpleGlyph {
@@ -1784,5 +1874,117 @@ mod tests {
         assert!(matches!(glyph, GlyfRecord::Present { .. }));
         assert_eq!(glyph.number_of_points().unwrap(), 4);
         Ok(())
+    }
+
+    /// A provider that returns copies of the tables of another one.
+    struct CopyingProvider<'a, F>(&'a F);
+
+    impl<F: FontTableProvider> FontTableProvider for CopyingProvider<'_, F> {
+        fn table_data(&self, tag: u32) -> Result<Option<Cow<'_, [u8]>>, ParseError> {
+            Ok(self
+                .0
+                .table_data(tag)?
+                .map(|data| Cow::Owned(data.into_owned())))
+        }
+
+        fn has_table(&self, tag: u32) -> bool {
+            self.0.has_table(tag)
+        }
+
+        fn table_tags(&self) -> Option<Vec<u32>> {
+            self.0.table_tags()
+        }
+    }
+
+    const TRUETYPE_FIXTURES: &[&str] = &[
+        "tests/fonts/opentype/OpenSans-Regular.ttf",
+        "tests/fonts/opentype/SFNT-TTF-Composite.ttf",
+    ];
+
+    /// Asserts that `loca_glyf` has the same glyphs as one made by [LocaGlyf::load].
+    fn assert_same_glyphs_as_load(provider: &impl FontTableProvider, loca_glyf: &mut LocaGlyf) {
+        let maxp = ReadScope::new(&provider.read_table_data(tag::MAXP).unwrap())
+            .read::<MaxpTable>()
+            .unwrap();
+        let mut expected = LocaGlyf::load(provider).unwrap();
+        for glyph_id in 0..maxp.num_glyphs {
+            assert_eq!(
+                loca_glyf.glyph(glyph_id).unwrap(),
+                expected.glyph(glyph_id).unwrap(),
+                "glyph {glyph_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_shared_does_not_copy_the_glyf_table() {
+        for path in TRUETYPE_FIXTURES {
+            let buffer = Arc::new(read_fixture(path));
+            let font_file = ReadScope::new(&buffer).read::<FontData<'_>>().unwrap();
+            let provider = font_file.table_provider(0).unwrap();
+            let table = provider.read_table_data(tag::GLYF).unwrap();
+
+            let mut shared = LocaGlyf::load_shared(&provider, buffer.clone()).unwrap();
+
+            assert!(matches!(shared.glyf, GlyfBytes::Shared { .. }), "{path}");
+            // The table is in the font buffer.
+            assert_eq!(shared.glyf.as_bytes().as_ptr(), table.as_ptr(), "{path}");
+            assert_eq!(shared.glyf.as_bytes().len(), table.len(), "{path}");
+            assert_same_glyphs_as_load(&provider, &mut shared);
+        }
+    }
+
+    #[test]
+    fn load_shared_copies_a_table_that_the_provider_returns_as_a_copy() {
+        for path in TRUETYPE_FIXTURES {
+            let buffer = Arc::new(read_fixture(path));
+            let font_file = ReadScope::new(&buffer).read::<FontData<'_>>().unwrap();
+            let provider = font_file.table_provider(0).unwrap();
+            let provider = CopyingProvider(&provider);
+
+            let mut shared = LocaGlyf::load_shared(&provider, buffer.clone()).unwrap();
+
+            assert!(matches!(shared.glyf, GlyfBytes::Owned(_)), "{path}");
+            assert_same_glyphs_as_load(&provider, &mut shared);
+        }
+    }
+
+    #[test]
+    fn load_shared_copies_a_table_that_is_not_in_the_owner() {
+        let buffer = read_fixture(TRUETYPE_FIXTURES[0]);
+        let font_file = ReadScope::new(&buffer).read::<FontData<'_>>().unwrap();
+        let provider = font_file.table_provider(0).unwrap();
+        // A buffer that is not the font file.
+        let other = Arc::new(vec![0u8; buffer.len()]);
+
+        let mut shared = LocaGlyf::load_shared(&provider, other).unwrap();
+
+        assert!(matches!(shared.glyf, GlyfBytes::Owned(_)));
+        assert_same_glyphs_as_load(&provider, &mut shared);
+    }
+
+    #[test]
+    fn range_in_buffer_finds_slices_of_the_buffer_only() {
+        let buffer = [0u8; 16];
+        let other = [0u8; 16];
+
+        assert_eq!(range_in_buffer(&buffer[4..12], &buffer), Some((4, 8)));
+        assert_eq!(range_in_buffer(&buffer, &buffer), Some((0, 16)));
+        assert_eq!(range_in_buffer(&buffer[16..], &buffer), None, "empty slice");
+        assert_eq!(
+            range_in_buffer(&other[4..12], &buffer),
+            None,
+            "other buffer"
+        );
+        assert_eq!(
+            range_in_buffer(&buffer[4..12], &buffer[..8]),
+            None,
+            "ends after"
+        );
+        assert_eq!(
+            range_in_buffer(&buffer[..8], &buffer[4..]),
+            None,
+            "starts before"
+        );
     }
 }
