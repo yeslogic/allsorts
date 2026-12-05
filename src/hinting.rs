@@ -3,5 +3,6 @@
 #![deny(missing_docs)]
 
 pub mod f26dot6;
+pub mod graphics_state;
 
 pub use f26dot6::{F26Dot6, F2Dot14};
