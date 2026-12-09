@@ -303,10 +303,8 @@ impl ReadBinaryDep for GlyfTable<'_> {
             return Err(ParseError::BadIndex);
         }
 
-        let glyph_records = loca
-            .offsets
-            .iter()
-            .zip(loca.offsets.iter().skip(1))
+        let loca_offset_pairs = loca.offsets.iter().zip(loca.offsets.iter().skip(1));
+        let glyph_records = loca_offset_pairs
             .map(|(start, end)| match end.checked_sub(start) {
                 Some(0) => Ok(GlyfRecord::empty()),
                 Some(length) => {
