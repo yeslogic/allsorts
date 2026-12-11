@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::fmt::Write;
 use std::str::FromStr;
+use std::thread;
 
 use pathfinder_geometry::rect::RectI;
 use pathfinder_geometry::vector::vec2i;
@@ -123,9 +124,20 @@ pub fn axis_names<'a>(
 /// TrueType fonts with a `gvar` table as well as CFF2 fonts are supported.
 /// If the font is variable but does not contain a `gvar` or `CFF2` table
 /// [VariationError::NotImplemented] is returned.
+///
+/// A font with 512 glyphs or more is processed on up to eight threads.
 pub fn instance(
     provider: &impl FontTableProvider,
     user_instance: &[Fixed],
+) -> Result<(Vec<u8>, OwnedTuple), VariationError> {
+    instance_with_threads(provider, user_instance, None)
+}
+
+/// [instance] with a number of threads, or `None` for the default.
+fn instance_with_threads(
+    provider: &impl FontTableProvider,
+    user_instance: &[Fixed],
+    threads: Option<usize>,
 ) -> Result<(Vec<u8>, OwnedTuple), VariationError> {
     is_supported_variable_font(provider)?;
 
@@ -242,15 +254,21 @@ pub fn instance(
     // Apply deltas to glyphs to build a new glyf/CFF2 table
     let (glyph_data, hmtx) = match (glyph_data, &gvar) {
         (GlyphData::Glyf(mut glyf), Some(gvar)) => {
-            glyf = apply_gvar(
-                glyf,
+            let threads = threads.unwrap_or_else(|| {
+                thread_count(
+                    usize::from(glyf.num_glyphs()),
+                    thread::available_parallelism().map_or(1, |n| n.get()),
+                )
+            });
+            let variations = GlyphVariations {
                 gvar,
-                &hmtx,
-                vmtx.as_ref(),
-                Some(&os2),
-                &hhea,
-                &instance,
-            )?;
+                hmtx: &hmtx,
+                vmtx: vmtx.as_ref(),
+                os2: Some(&os2),
+                hhea: &hhea,
+                instance: &instance,
+            };
+            glyf = apply_gvar(glyf, variations, threads)?;
 
             // Update head
             let mut bbox = RectI::default();
@@ -890,6 +908,111 @@ fn htmx_from_phantom_points<'a>(
     })
 }
 
+/// Fonts with at least this many glyphs use several threads.
+const PARALLEL_GLYPHS: usize = 512;
+
+/// The most threads that vary glyphs.
+const MAX_THREADS: usize = 8;
+
+/// Returns the number of threads for a font.
+fn thread_count(num_glyphs: usize, cores: usize) -> usize {
+    if num_glyphs < PARALLEL_GLYPHS {
+        // A thread costs more than a few glyphs.
+        1
+    } else {
+        cores.clamp(1, MAX_THREADS)
+    }
+}
+
+/// The read-only data for varying a glyph.
+#[derive(Clone, Copy)]
+struct GlyphVariations<'a, 'b> {
+    gvar: &'b GvarTable<'a>,
+    hmtx: &'b HmtxTable<'a>,
+    vmtx: Option<&'b HmtxTable<'a>>,
+    os2: Option<&'b Os2>,
+    hhea: &'b HheaTable,
+    instance: &'b OwnedTuple,
+}
+
+/// Varies `records`, the glyphs from `first_glyph_id` on.
+fn vary_glyphs(
+    records: &mut [GlyfRecord<'_>],
+    first_glyph_id: usize,
+    variations: GlyphVariations<'_, '_>,
+) -> Result<(), ReadWriteError> {
+    for (offset, glyph_record) in records.iter_mut().enumerate() {
+        // NOTE(cast): Safe as num_glyphs is u16
+        let glyph_id = (first_glyph_id + offset) as u16;
+        glyph_record.parse()?;
+        match glyph_record {
+            GlyfRecord::Parsed(glyph) => {
+                glyph.apply_variations(
+                    glyph_id,
+                    variations.instance,
+                    variations.gvar,
+                    variations.hmtx,
+                    variations.vmtx,
+                    variations.os2,
+                    variations.hhea,
+                )?;
+            }
+            GlyfRecord::Present { .. } => unreachable!("glyph should be parsed"),
+        }
+    }
+    Ok(())
+}
+
+/// Varies `records` on `threads` threads, each with a range of consecutive glyphs.
+///
+/// No glyph reads another glyph, so the result does not depend on `threads`. The error of the
+/// first range that fails is returned.
+fn vary_glyphs_in_threads(
+    records: &mut [GlyfRecord<'_>],
+    threads: usize,
+    variations: GlyphVariations<'_, '_>,
+) -> Result<(), ReadWriteError> {
+    if threads <= 1 || records.len() < 2 {
+        return vary_glyphs(records, 0, variations);
+    }
+
+    let per_thread = records.len().div_ceil(threads);
+    let results: Vec<Option<Result<(), ReadWriteError>>> = thread::scope(|scope| {
+        let workers: Vec<_> = records
+            .chunks_mut(per_thread)
+            .enumerate()
+            .map(|(n, chunk)| {
+                thread::Builder::new()
+                    .spawn_scoped(scope, move || {
+                        vary_glyphs(chunk, n * per_thread, variations)
+                    })
+                    .ok()
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| {
+                worker.map(|worker| {
+                    worker
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+            })
+            .collect()
+    });
+
+    for (n, result) in results.into_iter().enumerate() {
+        // The thread did not start. Vary its range here.
+        let result = result.unwrap_or_else(|| {
+            let start = n * per_thread;
+            let end = (start + per_thread).min(records.len());
+            vary_glyphs(&mut records[start..end], start, variations)
+        });
+        result?;
+    }
+    Ok(())
+}
+
 /// Applies glyph deltas from the `gvar` table to glyphs in the `glyf` table.
 ///
 /// Takes ownership of the `glyf` table as placeholder values are swapped in
@@ -898,24 +1021,10 @@ fn htmx_from_phantom_points<'a>(
 /// the modified, valid result only on success.
 fn apply_gvar<'a>(
     mut glyf: GlyfTable<'a>,
-    gvar: &GvarTable<'a>,
-    hmtx: &HmtxTable<'a>,
-    vmtx: Option<&HmtxTable<'a>>,
-    os2: Option<&Os2>,
-    hhea: &HheaTable,
-    instance: &OwnedTuple,
+    variations: GlyphVariations<'a, '_>,
+    threads: usize,
 ) -> Result<GlyfTable<'a>, ReadWriteError> {
-    for (glyph_id, glyph_record) in glyf.records_mut().iter_mut().enumerate() {
-        // NOTE(cast): Safe as num_glyphs is u16
-        let glyph_id = glyph_id as u16;
-        glyph_record.parse()?;
-        match glyph_record {
-            GlyfRecord::Parsed(glyph) => {
-                glyph.apply_variations(glyph_id, instance, gvar, hmtx, vmtx, os2, hhea)?;
-            }
-            GlyfRecord::Present { .. } => unreachable!("glyph should be parsed"),
-        }
-    }
+    vary_glyphs_in_threads(glyf.records_mut(), threads, variations)?;
 
     // Do a pass to update the bounding boxes of composite glyphs
     for glyph_id in 0..glyf.num_glyphs() {
@@ -1308,6 +1417,52 @@ mod tests {
         assert!(instance(&table_provider, &user_tuple).is_ok());
 
         Ok(())
+    }
+
+    #[test]
+    fn varying_glyphs_on_several_threads_gives_the_same_font() {
+        for path in [
+            "tests/fonts/opentype/NotoSans-VF.abc.ttf",
+            "tests/fonts/variable/Inter[slnt,wght].abc.ttf",
+            "tests/fonts/variable/UnderlineTest-VF.ttf",
+            "tests/fonts/variable/Zycon.ttf",
+        ] {
+            let buffer = read_fixture(path);
+            let scope = ReadScope::new(&buffer);
+            let font_file = scope.read::<FontData<'_>>().unwrap();
+            let provider = font_file.table_provider(0).unwrap();
+            let fvar_data = provider.read_table_data(tag::FVAR).unwrap();
+            let fvar = ReadScope::new(&fvar_data).read::<FvarTable<'_>>().unwrap();
+            // A point 37 percent into every axis, so the glyphs have deltas.
+            let user: Vec<Fixed> = fvar
+                .axes()
+                .map(|axis| {
+                    let (min, max) = (f32::from(axis.min_value), f32::from(axis.max_value));
+                    Fixed::from(min + (max - min) * 0.37)
+                })
+                .collect();
+
+            let (sequential, _) = instance_with_threads(&provider, &user, Some(1)).unwrap();
+            for threads in [2, 3, 4, 8, 64] {
+                let (threaded, _) = instance_with_threads(&provider, &user, Some(threads)).unwrap();
+                assert!(
+                    threaded == sequential,
+                    "{path}: {threads} threads make another font than one thread"
+                );
+            }
+            let (default, _) = instance(&provider, &user).unwrap();
+            assert!(default == sequential, "{path}: instance differs");
+        }
+    }
+
+    #[test]
+    fn thread_count_depends_on_glyphs_and_cores() {
+        assert_eq!(thread_count(0, 16), 1);
+        assert_eq!(thread_count(PARALLEL_GLYPHS - 1, 16), 1);
+        assert_eq!(thread_count(PARALLEL_GLYPHS, 0), 1);
+        assert_eq!(thread_count(PARALLEL_GLYPHS, 1), 1);
+        assert_eq!(thread_count(PARALLEL_GLYPHS, 4), 4);
+        assert_eq!(thread_count(usize::from(u16::MAX), 64), MAX_THREADS);
     }
 
     #[test]
