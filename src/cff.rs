@@ -1470,9 +1470,13 @@ impl FDSelect<'_> {
 impl<'a> Index<'a> {
     fn read_object(&self, index: usize) -> Option<&[u8]> {
         if index < self.count {
-            let start_index = lookup_offset_index(self.off_size, self.offset_array, index) - 1;
-            let end_index = lookup_offset_index(self.off_size, self.offset_array, index + 1) - 1;
-            Some(&self.data_array[start_index..end_index])
+            // Offsets are 1-based, and reading the INDEX only checks the last one. A corrupt
+            // offset makes the object missing.
+            let start_index =
+                lookup_offset_index(self.off_size, self.offset_array, index).checked_sub(1)?;
+            let end_index =
+                lookup_offset_index(self.off_size, self.offset_array, index + 1).checked_sub(1)?;
+            self.data_array.get(start_index..end_index)
         } else {
             None
         }
@@ -1488,8 +1492,8 @@ impl<'a> Index<'a> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &[u8]> {
-        // NOTE(unwrap): Safe since we're iterating over valid indices
-        (0..self.count).map(move |i| self.read_object(i).unwrap())
+        // An object with corrupt offsets is empty here, so the other indices stay the same.
+        (0..self.count).map(move |i| self.read_object(i).unwrap_or_default())
     }
 
     /// Returns the length required to write `objects`.
@@ -3369,6 +3373,65 @@ mod tests {
             expected,
             f64::EPSILON
         );
+    }
+
+    /// Reads every object of an INDEX with 1-byte offsets.
+    fn index_objects(offsets: &[u8], data: &[u8]) -> Vec<Option<Vec<u8>>> {
+        let index = Index {
+            count: offsets.len() - 1,
+            off_size: 1,
+            offset_array: offsets,
+            data_array: data,
+        };
+        (0..index.count)
+            .map(|i| index.read_object(i).map(<[u8]>::to_vec))
+            .collect()
+    }
+
+    #[test]
+    fn index_with_valid_offsets() {
+        assert_eq!(
+            index_objects(&[1, 2, 3], &[4, 5]),
+            vec![Some(vec![4]), Some(vec![5])]
+        );
+    }
+
+    #[test]
+    fn index_object_with_offset_zero_is_missing() {
+        // The offset 0 is not valid, as offsets are 1-based.
+        assert_eq!(
+            index_objects(&[0, 1, 3], &[4, 5]),
+            vec![None, Some(vec![4, 5])]
+        );
+    }
+
+    #[test]
+    fn index_object_with_start_after_end_is_missing() {
+        // The first object would run from 2 to 0.
+        assert_eq!(
+            index_objects(&[3, 1, 3], &[4, 5]),
+            vec![None, Some(vec![4, 5])]
+        );
+    }
+
+    #[test]
+    fn index_object_that_ends_past_the_data_is_missing() {
+        // The first object ends at 8, past the 2 bytes of data.
+        assert_eq!(index_objects(&[1, 9, 3], &[4, 5]), vec![None, None]);
+    }
+
+    #[test]
+    fn iterating_a_corrupt_index_gives_empty_objects() {
+        let offsets = [0, 1, 3];
+        let data = [4, 5];
+        let index = Index {
+            count: 2,
+            off_size: 1,
+            offset_array: &offsets,
+            data_array: &data,
+        };
+        let objects: Vec<&[u8]> = index.iter().collect();
+        assert_eq!(objects, vec![&[][..], &[4, 5][..]]);
     }
 
     #[test]
