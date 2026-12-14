@@ -82,7 +82,7 @@
 //!
 //! | Feature       | Description                              | Default Enabled | Extra Dependencies    |
 //! |---------------|------------------------------------------|:---------------:|-----------------------|
-//! | `outline`     | Enable code for accessing glyph outlines |        ✅       | `pathfinder_geometry` |
+//! | `outline`     | Enable code for accessing glyph outlines |        ✅       |                       |
 //! | `flate2_zlib` | Use the zlib backend to flate2           |        ✅       | `zlib`                |
 //! | `flate2_rust` | Use the Rust backend to flate2           |        ❌       | `miniz_oxide`         |
 //! | `prince`      | Enable Prince specific tests and code    |        ❌       |                       |
@@ -135,6 +135,7 @@ pub mod font_data;
 #[cfg(feature = "specimen")]
 pub mod font_specimen;
 pub mod gdef;
+pub mod geom;
 pub mod get_name;
 pub mod glyph_info;
 pub mod glyph_position;
@@ -157,7 +158,6 @@ pub mod woff;
 pub mod woff2;
 
 pub use font::Font;
-pub use pathfinder_geometry;
 pub use tinyvec;
 
 pub const DOTTED_CIRCLE: char = '◌';

@@ -4,9 +4,6 @@ use std::borrow::Cow;
 use std::convert::{self};
 use std::sync::Arc;
 
-use pathfinder_geometry::line_segment::LineSegment2F;
-use pathfinder_geometry::rect::RectF;
-use pathfinder_geometry::vector::Vector2F;
 use tinyvec::tiny_vec;
 
 use crate::big5::unicode_to_big5;
@@ -20,6 +17,7 @@ use crate::cff::{CFFError, CFF};
 use crate::context::Glyph;
 use crate::error::{ParseError, ShapingError};
 use crate::font::tables::ColrCpalTryBuilder;
+use crate::geom::{LineSegment2F, RectF, Vector2F};
 use crate::glyph_info::GlyphNames;
 use crate::gpos::Info;
 use crate::gsub::{FeatureInfo, FeatureMask, GlyphOrigin, RawGlyph, RawGlyphFlags};
