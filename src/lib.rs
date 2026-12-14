@@ -140,6 +140,7 @@ pub mod glyph_info;
 pub mod glyph_position;
 pub mod gpos;
 pub mod gsub;
+pub mod hinting;
 pub mod layout;
 pub mod macroman;
 pub mod outline;
